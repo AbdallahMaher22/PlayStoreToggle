@@ -14,6 +14,9 @@ import android.view.accessibility.AccessibilityNodeInfo
  * ("إذا قمت بتعطيل أحد تطبيقات النظام...")، فبننتظر شوية قبل ما ندور عليها ونأكدها،
  * وبعدين ننتظر شوية تانية قبل الرجوع، عشان أمر "رجوع" ميقفلش النافذة من غير تأكيد.
  *
+ * وبعد "تمكين" ناجح، بنطلب من النظام يثبت اختصار على الشاشة الرئيسية، وده بيظهرله
+ * نافذة تأكيد "إضافة إلى الشاشة الرئيسية"، فبنراقبها هنا كمان ونأكدها تلقائيًا.
+ *
  * لو الزرار مالقيناهوش خلال مهلة معقولة، بنرجّع الحالة القديمة تلقائيًا.
  */
 class PlayStoreToggleAccessibilityService : AccessibilityService() {
@@ -23,13 +26,19 @@ class PlayStoreToggleAccessibilityService : AccessibilityService() {
     private val disableLabels = listOf("Disable", "تعطيل")
     private val enableLabels = listOf("Enable", "تمكين")
     private val confirmLabels = listOf("OK", "موافق", "تعطيل التطبيق", "Disable app")
+    private val addToHomeLabels = listOf("إضافة", "Add")
 
     private val handler = Handler(Looper.getMainLooper())
     private var timeoutRunnable: Runnable? = null
     private var watchingForAction = false
     private var stage = Stage.WAITING_FOR_BUTTON
 
+    private var awaitingPinConfirm = false
+    private var pinConfirmTimeoutRunnable: Runnable? = null
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        handlePinConfirmationIfNeeded()
+
         val prefs = getSharedPreferences(ToggleController.PREFS_NAME, MODE_PRIVATE)
         val pendingAction = prefs.getString(ToggleController.KEY_PENDING_ACTION, null) ?: return
 
@@ -68,10 +77,29 @@ class PlayStoreToggleAccessibilityService : AccessibilityService() {
             onActionSucceeded()
             if (actionThatRan == "enable") {
                 ToggleController.requestReAddHomeScreenShortcut(this)
+                startWatchingForPinConfirm()
             }
         }
         performGlobalAction(GLOBAL_ACTION_BACK)
         stage = Stage.WAITING_FOR_BUTTON
+    }
+
+    /** يبدأ مراقبة نافذة "إضافة إلى الشاشة الرئيسية" عشان نأكدها تلقائيًا. */
+    private fun startWatchingForPinConfirm() {
+        awaitingPinConfirm = true
+        pinConfirmTimeoutRunnable?.let { handler.removeCallbacks(it) }
+        val runnable = Runnable { awaitingPinConfirm = false }
+        pinConfirmTimeoutRunnable = runnable
+        handler.postDelayed(runnable, 6000)
+    }
+
+    private fun handlePinConfirmationIfNeeded() {
+        if (!awaitingPinConfirm) return
+        val root = rootInActiveWindow ?: return
+        val addNode = findClickableNodeByText(root, addToHomeLabels) ?: return
+        addNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        awaitingPinConfirm = false
+        pinConfirmTimeoutRunnable?.let { handler.removeCallbacks(it) }
     }
 
     private fun scheduleTimeout() {
