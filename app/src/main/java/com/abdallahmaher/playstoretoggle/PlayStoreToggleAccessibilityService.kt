@@ -8,13 +8,17 @@ import android.view.accessibility.AccessibilityNodeInfo
 
 /**
  * يراقب شاشة "إعدادات > تفاصيل التطبيق" الخاصة بمتجر Play فقط،
- * ولما تفتح، يدور على زر Disable/Enable المناسب ويدوس عليه تلقائيًا،
- * ثم يرجع خطوة للخلف ويقفل شاشة الإعدادات.
+ * ولما تفتح، يدور على زر Disable/Enable المناسب ويدوس عليه تلقائيًا.
  *
- * لو الزرار مالقيناهوش خلال مهلة معقولة (مثلاً تغيّر شكل الواجهة)،
- * بنرجّع الحالة القديمة تلقائيًا بدل ما نسيب التطبيق في حالة غير متسقة.
+ * بعد الضغط على "تعطيل" بعض الأجهزة (زي Honor/MagicOS) بتظهر نافذة تأكيد إضافية
+ * ("إذا قمت بتعطيل أحد تطبيقات النظام...")، فبننتظر شوية قبل ما ندور عليها ونأكدها،
+ * وبعدين ننتظر شوية تانية قبل الرجوع، عشان أمر "رجوع" ميقفلش النافذة من غير تأكيد.
+ *
+ * لو الزرار مالقيناهوش خلال مهلة معقولة، بنرجّع الحالة القديمة تلقائيًا.
  */
 class PlayStoreToggleAccessibilityService : AccessibilityService() {
+
+    private enum class Stage { WAITING_FOR_BUTTON, WAITING_FOR_CONFIRM_FLOW }
 
     private val disableLabels = listOf("Disable", "تعطيل")
     private val enableLabels = listOf("Enable", "تمكين")
@@ -23,6 +27,7 @@ class PlayStoreToggleAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var timeoutRunnable: Runnable? = null
     private var watchingForAction = false
+    private var stage = Stage.WAITING_FOR_BUTTON
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val prefs = getSharedPreferences(ToggleController.PREFS_NAME, MODE_PRIVATE)
@@ -30,29 +35,51 @@ class PlayStoreToggleAccessibilityService : AccessibilityService() {
 
         if (!watchingForAction) {
             watchingForAction = true
+            stage = Stage.WAITING_FOR_BUTTON
             scheduleTimeout()
         }
+
+        // لو إحنا مستنيين نافذة التأكيد/الرجوع بعد الضغطة الأولى، متعملش حاجة تانية
+        // دلوقتي؛ الـ Handler المؤجل هو اللي هيكمل الخطوات.
+        if (stage != Stage.WAITING_FOR_BUTTON) return
 
         val root = rootInActiveWindow ?: return
         val targetLabels = if (pendingAction == "disable") disableLabels else enableLabels
         val buttonNode = findClickableNodeByText(root, targetLabels) ?: return
 
         buttonNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        onActionSucceeded()
-        confirmDialogIfPresent()
+        stage = Stage.WAITING_FOR_CONFIRM_FLOW
+
+        // امنح الواجهة وقت كافي عشان نافذة التأكيد (لو هتظهر) تترسم فعليًا
+        handler.postDelayed({
+            confirmDialogIfPresent()
+            // ومهلة صغيرة كمان قبل ما نرجع، عشان ماناخدش أمر "رجوع" قبل ما نافذة
+            // التأكيد تتقفل من تأثير الضغطة نفسها
+            handler.postDelayed({ finishIfStillPending() }, 350)
+        }, 450)
+    }
+
+    private fun finishIfStillPending() {
+        val prefs = getSharedPreferences(ToggleController.PREFS_NAME, MODE_PRIVATE)
+        // لو الأكشن اتمسح خلاص (نادرًا) يبقى في حاجة تانية عالجته، منعملش حاجة زيادة
+        if (prefs.getString(ToggleController.KEY_PENDING_ACTION, null) != null) {
+            onActionSucceeded()
+        }
         performGlobalAction(GLOBAL_ACTION_BACK)
+        stage = Stage.WAITING_FOR_BUTTON
     }
 
     private fun scheduleTimeout() {
         timeoutRunnable?.let { handler.removeCallbacks(it) }
         val runnable = Runnable {
-            // فشل: مالقيناش الزرار خلال المهلة، رجّع الحالة القديمة وسيب المستخدم يعرف
+            // فشل: مالقيناش الزرار (أو ماخلصناش الخطوات) خلال المهلة، رجّع الحالة القديمة
             watchingForAction = false
+            stage = Stage.WAITING_FOR_BUTTON
             ToggleController.revertLastToggle(this)
             performGlobalAction(GLOBAL_ACTION_BACK)
         }
         timeoutRunnable = runnable
-        handler.postDelayed(runnable, 4000)
+        handler.postDelayed(runnable, 6000)
     }
 
     private fun onActionSucceeded() {
