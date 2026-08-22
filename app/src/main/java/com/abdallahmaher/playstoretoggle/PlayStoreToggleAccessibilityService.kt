@@ -61,9 +61,14 @@ class PlayStoreToggleAccessibilityService : AccessibilityService() {
 
     private fun finishIfStillPending() {
         val prefs = getSharedPreferences(ToggleController.PREFS_NAME, MODE_PRIVATE)
-        // لو الأكشن اتمسح خلاص (نادرًا) يبقى في حاجة تانية عالجته، منعملش حاجة زيادة
-        if (prefs.getString(ToggleController.KEY_PENDING_ACTION, null) != null) {
+        // نلتقط نوع الأكشن اللي كان شغال قبل ما نمسحه، عشان لو كان "تمكين"
+        // نطلب من النظام يرجّع اختصار متجر Play على الشاشة الرئيسية
+        val actionThatRan = prefs.getString(ToggleController.KEY_PENDING_ACTION, null)
+        if (actionThatRan != null) {
             onActionSucceeded()
+            if (actionThatRan == "enable") {
+                ToggleController.requestReAddHomeScreenShortcut(this)
+            }
         }
         performGlobalAction(GLOBAL_ACTION_BACK)
         stage = Stage.WAITING_FOR_BUTTON
