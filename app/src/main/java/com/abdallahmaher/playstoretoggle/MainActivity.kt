@@ -1,85 +1,98 @@
 package com.abdallahmaher.playstoretoggle
 
+import android.Manifest
 import android.content.Intent
-import android.net.Uri
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.widget.Button
-import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.abdallahmaher.playstoretoggle.ui.theme.PlayStoreToggleTheme
 
-class MainActivity : AppCompatActivity() {
-
-    companion object {
-        const val TARGET_PACKAGE = "com.android.vending"
-        const val PREFS_NAME = "play_store_toggle_prefs"
-        const val KEY_PENDING_ACTION = "pending_action" // "disable" or "enable"
-    }
-
-    private lateinit var statusText: TextView
+class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
 
-        statusText = findViewById(R.id.statusText)
-        val toggleButton = findViewById<Button>(R.id.toggleButton)
-        val enableAccessibilityButton = findViewById<Button>(R.id.enableAccessibilityButton)
+        setContent {
+            PlayStoreToggleTheme {
+                var enabled by remember { mutableStateOf(ToggleController.isEnabled(this)) }
+                var accessibilityOn by remember {
+                    mutableStateOf(ToggleController.isAccessibilityServiceEnabled(this))
+                }
+                var notificationOn by remember { mutableStateOf(isNotificationShown()) }
 
-        updateStatusText()
+                val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) {
+                        NotificationHelper.show(this)
+                        notificationOn = true
+                    }
+                }
 
-        toggleButton.setOnClickListener {
-            if (!isAccessibilityServiceEnabled()) {
-                statusText.text = "لازم تفعّل صلاحية Accessibility الأول"
-                return@setOnClickListener
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            enabled = ToggleController.isEnabled(this@MainActivity)
+                            accessibilityOn = ToggleController.isAccessibilityServiceEnabled(this@MainActivity)
+                            notificationOn = isNotificationShown()
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                HomeScreen(
+                    enabled = enabled,
+                    accessibilityOn = accessibilityOn,
+                    notificationOn = notificationOn,
+                    onToggleClick = {
+                        if (accessibilityOn) {
+                            ToggleController.performToggle(this)
+                            enabled = !enabled
+                        }
+                    },
+                    onEnableAccessibilityClick = {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    },
+                    onNotificationToggle = { turnOn ->
+                        if (turnOn) {
+                            val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    this, Manifest.permission.POST_NOTIFICATIONS
+                                ) != PackageManager.PERMISSION_GRANTED
+
+                            if (needsPermission) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                NotificationHelper.show(this)
+                                notificationOn = true
+                            }
+                        } else {
+                            NotificationHelper.hide(this)
+                            notificationOn = false
+                        }
+                    }
+                )
             }
-            triggerToggle()
-        }
-
-        enableAccessibilityButton.setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        updateStatusText()
-    }
-
-    /**
-     * يحدد الحالة المطلوب الوصول لها (عكس آخر حالة معروفة)،
-     * يخزنها عشان الـ AccessibilityService يقرأها، ثم يفتح شاشة تفاصيل التطبيق.
-     */
-    private fun triggerToggle() {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val lastKnownEnabled = prefs.getBoolean("last_known_enabled", true)
-        val nextAction = if (lastKnownEnabled) "disable" else "enable"
-
-        prefs.edit()
-            .putString(KEY_PENDING_ACTION, nextAction)
-            .putBoolean("last_known_enabled", !lastKnownEnabled)
-            .apply()
-
-        statusText.text = if (nextAction == "disable") "جارٍ التعطيل..." else "جارٍ التفعيل..."
-
-        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-        intent.data = Uri.parse("package:$TARGET_PACKAGE")
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivity(intent)
-    }
-
-    private fun updateStatusText() {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val enabled = prefs.getBoolean("last_known_enabled", true)
-        statusText.text = "آخر حالة معروفة: " + if (enabled) "مفعّل" else "معطّل"
-    }
-
-    private fun isAccessibilityServiceEnabled(): Boolean {
-        val expectedComponentName = "$packageName/${PlayStoreToggleAccessibilityService::class.java.canonicalName}"
-        val enabledServices = Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        return enabledServices.contains(expectedComponentName)
-    }
+    private fun isNotificationShown(): Boolean =
+        getSharedPreferences(ToggleController.PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(ToggleController.KEY_NOTIFICATION_ENABLED, false)
 }

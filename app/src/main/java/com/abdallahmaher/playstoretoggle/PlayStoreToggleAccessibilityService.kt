@@ -1,6 +1,8 @@
 package com.abdallahmaher.playstoretoggle
 
 import android.accessibilityservice.AccessibilityService
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -8,45 +10,60 @@ import android.view.accessibility.AccessibilityNodeInfo
  * يراقب شاشة "إعدادات > تفاصيل التطبيق" الخاصة بمتجر Play فقط،
  * ولما تفتح، يدور على زر Disable/Enable المناسب ويدوس عليه تلقائيًا،
  * ثم يرجع خطوة للخلف ويقفل شاشة الإعدادات.
+ *
+ * لو الزرار مالقيناهوش خلال مهلة معقولة (مثلاً تغيّر شكل الواجهة)،
+ * بنرجّع الحالة القديمة تلقائيًا بدل ما نسيب التطبيق في حالة غير متسقة.
  */
 class PlayStoreToggleAccessibilityService : AccessibilityService() {
 
-    // نصوص الزرار المحتملة بالعربي والإنجليزي (زوّد لو محتاج لغات تانية)
     private val disableLabels = listOf("Disable", "تعطيل")
     private val enableLabels = listOf("Enable", "تمكين")
+    private val confirmLabels = listOf("OK", "موافق", "تعطيل التطبيق", "Disable app")
 
-    private var actionHandled = false
+    private val handler = Handler(Looper.getMainLooper())
+    private var timeoutRunnable: Runnable? = null
+    private var watchingForAction = false
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // ما بنقيدش على اسم باكدج معيّن لتطبيق الإعدادات، لأن أجهزة زي
-        // Honor (MagicOS) بتستخدم باكدج مخصص مش com.android.settings القياسي.
-        // بدل كده بنعتمد على وجود "أكشن معلّق" بس، وده بيتمسح فورًا بعد التنفيذ.
-        val prefs = getSharedPreferences(MainActivity.PREFS_NAME, MODE_PRIVATE)
-        val pendingAction = prefs.getString(MainActivity.KEY_PENDING_ACTION, null) ?: return
+        val prefs = getSharedPreferences(ToggleController.PREFS_NAME, MODE_PRIVATE)
+        val pendingAction = prefs.getString(ToggleController.KEY_PENDING_ACTION, null) ?: return
+
+        if (!watchingForAction) {
+            watchingForAction = true
+            scheduleTimeout()
+        }
 
         val root = rootInActiveWindow ?: return
-
         val targetLabels = if (pendingAction == "disable") disableLabels else enableLabels
-        val buttonNode = findClickableNodeByText(root, targetLabels)
+        val buttonNode = findClickableNodeByText(root, targetLabels) ?: return
 
-        if (buttonNode != null) {
-            buttonNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            actionHandled = true
+        buttonNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        onActionSucceeded()
+        confirmDialogIfPresent()
+        performGlobalAction(GLOBAL_ACTION_BACK)
+    }
 
-            // امسح الأكشن المعلّق عشان ميتكررش
-            prefs.edit().remove(MainActivity.KEY_PENDING_ACTION).apply()
-
-            // لو ظهر Dialog تأكيد (زي "تعطيل التطبيق؟")، دوس على زر التأكيد
-            confirmDialogIfPresent()
-
-            // ارجع لشاشة سابقة بعد لحظة بسيطة
+    private fun scheduleTimeout() {
+        timeoutRunnable?.let { handler.removeCallbacks(it) }
+        val runnable = Runnable {
+            // فشل: مالقيناش الزرار خلال المهلة، رجّع الحالة القديمة وسيب المستخدم يعرف
+            watchingForAction = false
+            ToggleController.revertLastToggle(this)
             performGlobalAction(GLOBAL_ACTION_BACK)
         }
+        timeoutRunnable = runnable
+        handler.postDelayed(runnable, 4000)
+    }
+
+    private fun onActionSucceeded() {
+        watchingForAction = false
+        timeoutRunnable?.let { handler.removeCallbacks(it) }
+        ToggleController.clearPendingAction(this)
+        ToggleController.refreshAllSurfaces(this)
     }
 
     private fun confirmDialogIfPresent() {
         val root = rootInActiveWindow ?: return
-        val confirmLabels = listOf("OK", "موافق", "تعطيل التطبيق", "Disable app")
         val confirmNode = findClickableNodeByText(root, confirmLabels)
         confirmNode?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
