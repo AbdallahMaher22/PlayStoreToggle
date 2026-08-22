@@ -2,8 +2,15 @@ package com.abdallahmaher.playstoretoggle
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.provider.Settings
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 
 /**
  * منطق التبديل المشترك بين الواجهة، الويدجت، الإشعار الدائم، وQuick Settings Tile،
@@ -69,5 +76,46 @@ object ToggleController {
         ToggleWidgetProvider.updateAllWidgets(context)
         NotificationHelper.updateNotificationIfShown(context)
         QuickToggleTileService.requestTileUpdate(context)
+    }
+
+    /**
+     * بعد إعادة تفعيل متجر Play، أندرويد بيرجّعه لدرج التطبيقات بس مش للشاشة
+     * الرئيسية تلقائيًا. الدالة دي بتطلب من النظام تثبيت اختصار له على الهوم.
+     * ملحوظة: أندرويد بيفرض تأكيد بسيط من المستخدم لأي طلب تثبيت أيقونة على
+     * الشاشة الرئيسية (قيد أمني من النظام نفسه)، فمش هيحصل بصمت 100%.
+     */
+    fun requestReAddHomeScreenShortcut(context: Context) {
+        try {
+            if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) return
+
+            val pm = context.packageManager
+            val launchIntent = pm.getLaunchIntentForPackage(TARGET_PACKAGE) ?: return
+            launchIntent.addCategory(Intent.CATEGORY_LAUNCHER)
+
+            val appInfo = pm.getApplicationInfo(TARGET_PACKAGE, 0)
+            val label = pm.getApplicationLabel(appInfo)
+            val iconBitmap = drawableToBitmap(pm.getApplicationIcon(appInfo))
+
+            val shortcutInfo = ShortcutInfoCompat.Builder(context, "play_store_home_shortcut")
+                .setIntent(launchIntent)
+                .setShortLabel(label)
+                .setIcon(IconCompat.createWithBitmap(iconBitmap))
+                .build()
+
+            ShortcutManagerCompat.requestPinShortcut(context, shortcutInfo, null)
+        } catch (e: Exception) {
+            // تجاهل بهدوء لو اللانشر مش بيدعم التثبيت التلقائي أو حصل أي خطأ آخر
+        }
+    }
+
+    private fun drawableToBitmap(drawable: Drawable): Bitmap {
+        if (drawable is BitmapDrawable && drawable.bitmap != null) return drawable.bitmap
+        val width = drawable.intrinsicWidth.coerceAtLeast(1)
+        val height = drawable.intrinsicHeight.coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        return bitmap
     }
 }
